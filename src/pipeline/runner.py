@@ -40,12 +40,16 @@ class PipelineRunner:
         all_listings = self._scrape_all(max_pages=max_pages, tiers=tiers)
         logger.info(f"Step 1 — Scraped {len(all_listings)} total listings")
 
-        # 2. ENRICH (for off-market leads)
-        if "offmarket" in tiers:
-            all_listings = self._enrich_all(all_listings)
-            logger.info(f"Step 2 — Enriched {len(all_listings)} listings")
-        else:
-            logger.info("Step 2 — Enrich skipped (no offmarket tier)")
+        # 1b. FILTERS — price, years established, service-only
+        before_filter = len(all_listings)
+        all_listings = self._apply_filters(all_listings)
+        filtered_out = before_filter - len(all_listings)
+        if filtered_out:
+            logger.info(f"Step 1b — Filtered out {filtered_out} listings (price/age/type)")
+
+        # 2. ENRICH
+        all_listings = self._enrich_all(all_listings)
+        logger.info(f"Step 2 — {len(all_listings)} listings after enrichment")
 
         # 3. DEDUP
         new_listings = self._dedup(all_listings)
@@ -119,6 +123,47 @@ class PipelineRunner:
         self.db.add_deal(deal)
         return deal
 
+    def _apply_filters(self, listings: list[Business]) -> list[Business]:
+        """Filter listings by price, years established, and business type."""
+        import re
+        from datetime import datetime
+
+        max_price = self.settings.max_purchase_price
+        min_years = self.settings.min_years_established
+        current_year = datetime.utcnow().year
+        no_inventory = self.settings.no_inventory
+
+        # Keywords that signal inventory-heavy businesses
+        inventory_keywords = [
+            "inventory included", "inventory valued", "inventory worth",
+            "wholesale", "retail store", "retail shop", "merchandise",
+            "warehouse full", "stock included", "physical products",
+            "manufacturing", "distributor",
+        ]
+
+        filtered = []
+        for listing in listings:
+            # Price filter
+            if listing.asking_price and listing.asking_price > max_price:
+                logger.debug(f"Filtered: {listing.title} — price ${listing.asking_price:,.0f} > ${max_price:,.0f}")
+                continue
+
+            # Year established filter (8+ years)
+            if listing.year_established and (current_year - listing.year_established) < min_years:
+                logger.debug(f"Filtered: {listing.title} — established {listing.year_established} (< {min_years} years)")
+                continue
+
+            # Inventory filter — check description for inventory signals
+            if no_inventory and listing.description:
+                desc_lower = listing.description.lower()
+                has_inventory = any(kw in desc_lower for kw in inventory_keywords)
+                if has_inventory:
+                    logger.debug(f"Filtered: {listing.title} — inventory-heavy business")
+                    continue
+
+            filtered.append(listing)
+        return filtered
+
     def _scrape_all(self, max_pages: int = 5, tiers: Optional[list[str]] = None) -> list[Business]:
         """Run all enabled scrapers and collect listings."""
         scrapers = get_enabled_scrapers(
@@ -127,8 +172,13 @@ class PipelineRunner:
         )
         all_listings: list[Business] = []
 
+        # Pre-load known URLs so scrapers can skip detail fetches for duplicates
+        known_urls = self.db.get_all_source_urls()
+        logger.info(f"Pre-dedup: {len(known_urls)} URLs already in database")
+
         for scraper in scrapers:
             try:
+                scraper.skip_urls = known_urls
                 listings = scraper.scrape(
                     states=self.settings.target_states,
                     min_cash_flow=self.settings.ebitda_floor,
@@ -143,30 +193,59 @@ class PipelineRunner:
         return all_listings
 
     def _enrich_all(self, listings: list[Business]) -> list[Business]:
-        """Enrich off-market listings with additional data."""
+        """Enrich listings with D&B Hoovers / DataAxle data.
+
+        Enriches ALL listings that have missing financial data (revenue, employees,
+        industry) — not just off-market leads.
+        """
         enrichers = get_enabled_scrapers(
             delay_seconds=1.0,
             tiers=["enrichment"],
         )
 
         if not enrichers:
-            logger.info("No enrichment sources enabled")
+            logger.info("No enrichment sources enabled — skipping")
+            return listings
+
+        # Pre-check which enrichers actually have credentials configured
+        ready_enrichers = []
+        for enricher in enrichers:
+            if not hasattr(enricher, "enrich"):
+                continue
+            # Check DataAxle
+            if hasattr(enricher, "api_key") and not enricher.api_key:
+                logger.info(f"[{enricher.SOURCE_NAME}] No API credentials — skipping enrichment")
+                continue
+            # Check D&B (needs both key and secret)
+            if hasattr(enricher, "api_secret") and (not enricher.api_key or not enricher.api_secret):
+                logger.info(f"[{enricher.SOURCE_NAME}] No API credentials — skipping enrichment")
+                continue
+            ready_enrichers.append(enricher)
+
+        if not ready_enrichers:
+            logger.info("No enrichment sources have credentials configured — skipping")
             return listings
 
         enriched = []
+        enriched_count = 0
         for listing in listings:
-            # Only enrich off-market leads (they have sparse data)
-            if listing.source in ("sos_nevada", "sos_texas", "sos_north_carolina",
-                                   "sos_arizona", "sos_utah", "sos_georgia",
-                                   "opencorporates", "google_maps", "yelp"):
-                for enricher in enrichers:
-                    if hasattr(enricher, "enrich"):
-                        try:
-                            listing = enricher.enrich(listing)
-                        except Exception as e:
-                            logger.error(f"Enrichment failed ({enricher.SOURCE_NAME}): {e}")
+            needs_enrichment = (
+                listing.revenue is None
+                or listing.employees is None
+                or listing.industry is None
+                or listing.year_established is None
+            )
+            if needs_enrichment:
+                for enricher in ready_enrichers:
+                    try:
+                        listing = enricher.enrich(listing)
+                        enriched_count += 1
+                    except Exception as e:
+                        logger.error(f"Enrichment failed ({enricher.SOURCE_NAME}): {e}")
             enriched.append(listing)
 
+        if enriched_count:
+            logger.info(f"Enriched {enriched_count} listings via {len(enrichers)} sources")
         return enriched
 
     def _dedup(self, listings: list[Business]) -> list[Business]:
@@ -178,6 +257,7 @@ class PipelineRunner:
     def _score_all(self, listings: list[Business]) -> list[ScoredDeal]:
         """Score all listings."""
         scored_deals: list[ScoredDeal] = []
+        auth_failed = False
 
         for listing in listings:
             try:
@@ -189,25 +269,41 @@ class PipelineRunner:
                 )
                 scored_deals.append(deal)
             except Exception as e:
+                error_str = str(e)
                 logger.error(f"Failed to score {listing.title}: {e}")
+                # Fail fast on auth errors — no point trying remaining listings
+                if "authentication_error" in error_str or "invalid x-api-key" in error_str:
+                    if not auth_failed:
+                        auth_failed = True
+                        logger.error("API key is invalid — stopping scoring. Fix ANTHROPIC_API_KEY in .env")
+                        break
 
         return scored_deals
 
     def _store_all(self, deals: list[ScoredDeal]) -> None:
         """Store all scored deals."""
+        # Try Airtable once — if it fails, skip for all remaining deals
+        airtable = None
+        if self.settings.airtable_configured:
+            try:
+                from src.storage.airtable import AirtableStorage
+                airtable = AirtableStorage()
+                # Quick connectivity check
+                airtable.table.all(max_records=1)
+                logger.info("Airtable connected — will sync deals")
+            except Exception as e:
+                logger.warning(f"Airtable unavailable — using SQLite only: {e}")
+                airtable = None
+
         for deal in deals:
             try:
                 self.db.add_deal(deal)
-
-                # Also store in Airtable if configured
-                if self.settings.airtable_configured:
+                if airtable:
                     try:
-                        from src.storage.airtable import AirtableStorage
-                        at = AirtableStorage()
-                        record_id = at.add_deal(deal)
+                        record_id = airtable.add_deal(deal)
                         deal.airtable_record_id = record_id
                     except Exception as e:
-                        logger.warning(f"Airtable storage failed for {deal.business.title}: {e}")
+                        logger.warning(f"Airtable sync failed for {deal.business.title}: {e}")
             except Exception as e:
                 logger.error(f"Failed to store deal {deal.business.title}: {e}")
 

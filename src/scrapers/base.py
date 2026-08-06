@@ -3,42 +3,19 @@
 import abc
 import random
 import time
+import uuid
 from typing import Optional
 
 from loguru import logger
 from playwright.sync_api import sync_playwright, Browser, Page, BrowserContext
+from playwright_stealth import Stealth
+
+_stealth = Stealth(
+    navigator_platform_override="MacIntel",
+    navigator_vendor_override="Google Inc.",
+)
 
 from src.models import Business
-
-# JavaScript to remove headless browser fingerprints
-_STEALTH_JS = """
-// Override navigator.webdriver
-Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-
-// Override chrome runtime
-window.chrome = {runtime: {}, loadTimes: function(){}, csi: function(){}, app: {}};
-
-// Override permissions query
-const originalQuery = window.navigator.permissions.query;
-window.navigator.permissions.query = (parameters) =>
-    parameters.name === 'notifications'
-        ? Promise.resolve({state: Notification.permission})
-        : originalQuery(parameters);
-
-// Override plugins to look like real Chrome
-Object.defineProperty(navigator, 'plugins', {
-    get: () => [1, 2, 3, 4, 5],
-});
-
-// Override languages
-Object.defineProperty(navigator, 'languages', {
-    get: () => ['en-US', 'en'],
-});
-
-// Remove Playwright-injected properties
-delete window.__playwright;
-delete window.__pw_manual;
-"""
 
 
 class BaseScraper(abc.ABC):
@@ -52,6 +29,7 @@ class BaseScraper(abc.ABC):
     BASE_URL: str = ""
     TIER: str = "marketplace"  # marketplace, offmarket, enrichment
     MAX_RETRIES: int = 3
+    USE_PROXY: bool = False  # Set True for WAF-blocked sites
 
     def __init__(self, delay_seconds: float = 3.0, headless: bool = True):
         self.delay_seconds = delay_seconds
@@ -59,19 +37,44 @@ class BaseScraper(abc.ABC):
         self._playwright = None
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
+        self.skip_urls: set[str] = set()  # URLs to skip (already in DB)
+
+    def _get_proxy_config(self) -> Optional[dict]:
+        """Get proxy config from settings if USE_PROXY is True."""
+        if not self.USE_PROXY:
+            return None
+        from src.config import get_settings
+        settings = get_settings()
+        if not settings.proxy_configured:
+            logger.warning(f"[{self.SOURCE_NAME}] Proxy required but not configured — skipping")
+            return None
+        # Add unique session ID so each scraper gets a sticky residential IP
+        session_id = uuid.uuid4().hex[:8]
+        username = f"{settings.smartproxy_user}-session-{self.SOURCE_NAME}{session_id}"
+        return {
+            "server": f"http://{settings.smartproxy_host}:{settings.smartproxy_port}",
+            "username": username,
+            "password": settings.smartproxy_pass,
+        }
 
     def _start_browser(self) -> None:
         """Launch Playwright browser with stealth anti-detection."""
         if self._browser is None:
             self._playwright = sync_playwright().start()
-            self._browser = self._playwright.chromium.launch(
-                headless=self.headless,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--disable-dev-shm-usage",
-                    "--no-sandbox",
-                ],
-            )
+            proxy_config = self._get_proxy_config()
+            launch_args = [
+                "--disable-blink-features=AutomationControlled",
+                "--disable-dev-shm-usage",
+                "--no-sandbox",
+            ]
+            launch_kwargs = {
+                "headless": self.headless,
+                "args": launch_args,
+            }
+            if proxy_config:
+                launch_kwargs["proxy"] = proxy_config
+                logger.info(f"[{self.SOURCE_NAME}] Using SmartProxy residential proxy")
+            self._browser = self._playwright.chromium.launch(**launch_kwargs)
             self._context = self._browser.new_context(
                 user_agent=(
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -92,8 +95,6 @@ class BaseScraper(abc.ABC):
                     "Cache-Control": "max-age=0",
                 },
             )
-            # Inject stealth JS on every new page
-            self._context.add_init_script(_STEALTH_JS)
 
     def _stop_browser(self) -> None:
         """Close Playwright browser."""
@@ -127,6 +128,10 @@ class BaseScraper(abc.ABC):
         """Parse search results page and return listing URLs."""
         ...
 
+    def should_skip(self, url: str) -> bool:
+        """Check if URL is already known (in DB) and should be skipped."""
+        return url in self.skip_urls
+
     def _random_delay(self) -> None:
         """Human-like random delay between requests."""
         jitter = random.uniform(0.5, 1.5)
@@ -144,7 +149,26 @@ class BaseScraper(abc.ABC):
             try:
                 self._random_delay()
                 page = self._context.new_page()
+                _stealth.apply_stealth_sync(page)
                 response = page.goto(url, wait_until="domcontentloaded", timeout=45000)
+
+                if response and response.status == 403:
+                    # Check for Cloudflare challenge — wait for it to resolve
+                    page.wait_for_timeout(5000)
+                    html = page.content()
+                    if "just a moment" in html.lower() or "cf-challenge" in html.lower():
+                        logger.info(f"[{self.SOURCE_NAME}] Cloudflare challenge detected, waiting...")
+                        page.wait_for_timeout(15000)
+                        html = page.content()
+                        if "just a moment" not in html.lower():
+                            page.close()
+                            return html
+                    logger.warning(
+                        f"[{self.SOURCE_NAME}] HTTP 403 for {url} "
+                        f"(attempt {attempt}/{self.MAX_RETRIES})"
+                    )
+                    page.close()
+                    continue
 
                 if response and response.status >= 400:
                     logger.warning(

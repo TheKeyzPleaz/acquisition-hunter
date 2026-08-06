@@ -17,6 +17,7 @@ class DealStreamScraper(BaseScraper):
     SOURCE_NAME = "dealstream"
     BASE_URL = "https://www.dealstream.com"
     TIER = "marketplace"
+    USE_PROXY = True  # Cloudflare requires residential proxy
 
     def scrape(self, states=None, min_cash_flow=None, max_pages=5) -> list[Business]:
         all_listings: list[Business] = []

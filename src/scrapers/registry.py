@@ -10,41 +10,52 @@ from src.scrapers.base import BaseScraper
 # Default enabled scrapers by tier
 ENABLED_SCRAPERS: dict[str, list[str]] = {
     "marketplace": [
-        "bizbuysell",
-        "bizquest",
-        "businessbroker",
-        "businessesforsale",
-        "flippa",
-        "empire_flippers",
-        "acquire",
-        "smb",
-        "loopnet",
-        "dealstream",
+        # Working scrapers (10 active)
         "quiet_light",
-        "fe_international",
-        "latonas",
+        "empire_flippers",
         "website_closers",
-        "transworld",
-        "sunbelt",
+        "flippa",
+        "businessbroker",
         "murphy",
-        "vr_brokers",
-        "clearly_acquired",
+        "latonas",              # Fixed: URL pattern + .numbers selector
+        "vr_brokers",           # Fixed: regional sub-domain listing URLs
+        "transworld",           # Fixed: GraphQL backend, Playwright rendering
+        # WAF-blocked — need CAPTCHA solving service (2Captcha/CapMonster)
+        # or scraping API (ScrapingBee/Zenrows). Residential proxy + stealth
+        # is NOT enough — Akamai/Cloudflare Turnstile detect headless browsers.
+        # "bizbuysell",         # Akamai WAF + CAPTCHA
+        # "bizquest",           # Akamai WAF + CAPTCHA
+        # "loopnet",            # CoStar WAF
+        # "dealstream",         # Cloudflare Turnstile
+        # "sunbelt",            # Cloudflare Turnstile
+        # "businessesforsale",  # WAF
+        # Dropped (login/auth gated):
+        # "acquire",            # Login-gated (app.acquire.com)
+        # "smb",                # Login-gated dashboard
+        # "fe_international",   # Listings behind contact form
+        # "clearly_acquired",   # Login-gated (app.clearlyacquired.com)
     ],
     "offmarket": [
-        # Enable these when ready
-        # "sos_nevada",
-        # "sos_texas",
-        # "sos_north_carolina",
-        # "sos_arizona",
-        # "sos_utah",
-        # "sos_georgia",
-        # "opencorporates",
+        # Secretary of State business registries (target: TX, NC, NV)
+        "sos_nevada",
+        "sos_texas",
+        # PhantomBuster LinkedIn prospecting
+        "phantombuster",        # LinkedIn Sales Navigator / Search Export
+        # Disabled (not in target states or blocked)
+        # "sos_arizona",        # Not in target states
+        # "sos_utah",           # Not in target states
+        # "sos_north_carolina",  # 403
+        # "sos_georgia",         # 403
+        # "opencorporates",      # 401 needs API key
         # "google_maps",
-        # "yelp",
+        # "yelp",                # 403
     ],
     "enrichment": [
-        # Enable when you have API keys
-        # "data_axle",
+        # Free enrichment (Google Places — $200/mo free credit)
+        "google_places",
+        # Paid enrichment APIs
+        "data_axle",
+        "dnb_hoovers",
         # "cobalt_intelligence",
     ],
 }
@@ -76,10 +87,11 @@ def _ensure_registered() -> None:
     from src.scrapers.offmarket import (  # noqa: F401
         sos_nevada, sos_texas, sos_north_carolina, sos_arizona,
         sos_utah, sos_georgia, opencorporates, google_maps, yelp_scraper,
+        phantombuster,
     )
     # Tier 3: Enrichment
     from src.scrapers.enrichment import (  # noqa: F401
-        data_axle, cobalt_intelligence,
+        data_axle, cobalt_intelligence, dnb_hoovers, google_places,
     )
 
 

@@ -43,6 +43,7 @@ class LocalDB:
                     description TEXT NOT NULL,
                     broker_name TEXT,
                     broker_email TEXT,
+                    broker_phone TEXT,
                     year_established INTEGER,
                     employees INTEGER,
                     is_franchise BOOLEAN,
@@ -75,6 +76,10 @@ class LocalDB:
                 CREATE INDEX IF NOT EXISTS idx_deals_verdict ON deals(verdict);
                 CREATE INDEX IF NOT EXISTS idx_deals_total_score ON deals(total_score);
             """)
+            # Migrate: add broker_phone column if missing
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(deals)").fetchall()}
+            if "broker_phone" not in cols:
+                conn.execute("ALTER TABLE deals ADD COLUMN broker_phone TEXT")
             conn.commit()
         finally:
             conn.close()
@@ -98,10 +103,10 @@ class LocalDB:
                 """INSERT OR IGNORE INTO deals
                 (source, source_url, title, asking_price, revenue, cash_flow,
                  ebitda, industry, location_state, location_city, description,
-                 broker_name, broker_email, year_established, employees,
+                 broker_name, broker_email, broker_phone, year_established, employees,
                  is_franchise, real_estate_included, seller_financing,
                  scraped_at, raw_data)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     business.source,
                     business.source_url,
@@ -116,6 +121,7 @@ class LocalDB:
                     business.description,
                     business.broker_name,
                     business.broker_email,
+                    business.broker_phone,
                     business.year_established,
                     business.employees,
                     business.is_franchise,
@@ -143,13 +149,13 @@ class LocalDB:
                 """INSERT INTO deals
                 (source, source_url, title, asking_price, revenue, cash_flow,
                  ebitda, industry, location_state, location_city, description,
-                 broker_name, broker_email, year_established, employees,
+                 broker_name, broker_email, broker_phone, year_established, employees,
                  is_franchise, real_estate_included, seller_financing,
                  scraped_at, raw_data,
                  total_score, verdict, score_breakdown, quick_take,
                  red_flags, green_flags, missing_info,
                  outreach_draft, pipeline_stage, scored_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_url) DO UPDATE SET
                     total_score = excluded.total_score,
@@ -162,6 +168,11 @@ class LocalDB:
                     outreach_draft = excluded.outreach_draft,
                     pipeline_stage = excluded.pipeline_stage,
                     scored_at = excluded.scored_at,
+                    broker_name = COALESCE(excluded.broker_name, deals.broker_name),
+                    broker_email = COALESCE(excluded.broker_email, deals.broker_email),
+                    broker_phone = COALESCE(excluded.broker_phone, deals.broker_phone),
+                    location_city = COALESCE(excluded.location_city, deals.location_city),
+                    location_state = COALESCE(excluded.location_state, deals.location_state),
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -178,6 +189,7 @@ class LocalDB:
                     deal.business.description,
                     deal.business.broker_name,
                     deal.business.broker_email,
+                    deal.business.broker_phone,
                     deal.business.year_established,
                     deal.business.employees,
                     deal.business.is_franchise,

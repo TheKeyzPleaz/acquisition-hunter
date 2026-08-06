@@ -36,14 +36,40 @@ class Settings(BaseSettings):
 
     # Buy Box - Target States
     target_states: list[str] = Field(
-        default=["NV", "TX", "NC", "AZ", "UT", "GA"],
+        default=["TX", "NC", "NV"],
         description="Target US states for acquisitions",
     )
 
     # Buy Box - Financial
     ebitda_floor: float = Field(default=150_000, description="Minimum EBITDA")
-    max_purchase_price: float = Field(default=1_000_000, description="Maximum purchase price")
+    max_purchase_price: float = Field(default=1_000_000, description="Maximum purchase price ($1M)")
     max_down_payment: float = Field(default=50_000, description="Maximum down payment")
+
+    # Buy Box - Business Quality
+    min_years_established: int = Field(default=8, description="Minimum years in business")
+    service_only: bool = Field(default=True, description="Only service businesses (no inventory)")
+    no_inventory: bool = Field(default=True, description="Exclude inventory-heavy businesses")
+
+    # Proxy (SmartProxy)
+    smartproxy_host: Optional[str] = Field(default=None, description="SmartProxy host")
+    smartproxy_port: Optional[int] = Field(default=None, description="SmartProxy port")
+    smartproxy_user: Optional[str] = Field(default=None, description="SmartProxy username")
+    smartproxy_pass: Optional[str] = Field(default=None, description="SmartProxy password")
+
+    # PhantomBuster
+    phantombuster_api_key: Optional[str] = Field(default=None, description="PhantomBuster API key")
+
+    # Enrichment APIs
+    data_axle_api_key: Optional[str] = Field(default=None, description="DataAxle API key")
+    data_axle_api_url: str = Field(
+        default="https://api.data-axle.com/v1",
+        description="DataAxle API base URL",
+    )
+    dnb_api_key: Optional[str] = Field(default=None, description="D&B Hoovers / D&B Direct+ API key")
+    dnb_api_secret: Optional[str] = Field(default=None, description="D&B API secret")
+
+    # Google Places API (free $200/mo credit)
+    google_places_api_key: Optional[str] = Field(default=None, description="Google Places API key")
 
     model_config = {
         "env_file": ".env",
@@ -54,6 +80,16 @@ class Settings(BaseSettings):
     @property
     def airtable_configured(self) -> bool:
         return bool(self.airtable_api_key and self.airtable_base_id)
+
+    @property
+    def proxy_configured(self) -> bool:
+        return bool(self.smartproxy_host and self.smartproxy_user and self.smartproxy_pass)
+
+    @property
+    def proxy_server(self) -> Optional[str]:
+        if not self.proxy_configured:
+            return None
+        return f"http://{self.smartproxy_user}:{self.smartproxy_pass}@{self.smartproxy_host}:{self.smartproxy_port}"
 
     def get_sqlite_path(self) -> Path:
         path = PROJECT_ROOT / self.sqlite_path

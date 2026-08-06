@@ -30,6 +30,7 @@ class Business(BaseModel):
     description: str                               # Full listing description
     broker_name: Optional[str] = None
     broker_email: Optional[str] = None
+    broker_phone: Optional[str] = None
     year_established: Optional[int] = None
     employees: Optional[int] = None
     is_franchise: Optional[bool] = None

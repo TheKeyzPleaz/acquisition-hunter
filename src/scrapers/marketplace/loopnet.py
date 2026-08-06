@@ -22,6 +22,7 @@ class LoopNetScraper(BaseScraper):
     SOURCE_NAME = "loopnet"
     BASE_URL = "https://www.loopnet.com"
     TIER = "marketplace"
+    USE_PROXY = True  # CoStar WAF requires residential proxy
 
     def scrape(self, states=None, min_cash_flow=None, max_pages=5) -> list[Business]:
         states = states or list(STATE_SLUGS.keys())

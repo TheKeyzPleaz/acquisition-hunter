@@ -105,6 +105,8 @@ class AirtableStorage:
             fields["Broker Name"] = deal.business.broker_name
         if deal.business.broker_email:
             fields["Broker Email"] = deal.business.broker_email
+        if deal.business.broker_phone:
+            fields["Broker Phone"] = deal.business.broker_phone
         if deal.outreach_draft:
             fields["Outreach Draft"] = deal.outreach_draft
 

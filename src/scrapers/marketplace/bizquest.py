@@ -26,6 +26,7 @@ STATE_SLUGS = {
 class BizQuestScraper(BaseScraper):
     SOURCE_NAME = "bizquest"
     BASE_URL = "https://www.bizquest.com"
+    USE_PROXY = True  # Akamai WAF requires residential proxy
 
     def scrape(
         self,

@@ -22,6 +22,7 @@ class BusinessesForSaleScraper(BaseScraper):
     SOURCE_NAME = "businessesforsale"
     BASE_URL = "https://us.businessesforsale.com"
     TIER = "marketplace"
+    USE_PROXY = True  # WAF protection — needs residential proxy
 
     def scrape(self, states=None, min_cash_flow=None, max_pages=5) -> list[Business]:
         states = states or list(STATE_SLUGS.keys())

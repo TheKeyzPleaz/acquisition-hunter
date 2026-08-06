@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 from src.models import Business
-from src.scrapers.bizbuysell import BizBuySellScraper
-from src.scrapers.bizquest import BizQuestScraper
-from src.scrapers.businessbroker import BusinessBrokerScraper
+from src.scrapers.marketplace.bizbuysell import BizBuySellScraper
+from src.scrapers.marketplace.bizquest import BizQuestScraper
+from src.scrapers.marketplace.businessbroker import BusinessBrokerScraper
 
 
 SAMPLE_DATA_PATH = Path(__file__).parent.parent / "data" / "sample_listings.json"
